@@ -254,7 +254,7 @@ pub async fn init(
     // optionally deprecates the old one), every CLI user picks it up
     // on their next deploy without an upgrade. No env override exists
     // by design: every deploy MUST go through the DAO whitelist.
-    eprintln!("[1/6] Resolving vault code hash from {}...", network.keystore_dao_id);
+    eprintln!("[1/5] Resolving vault code hash from {}...", network.keystore_dao_id);
     let code_hash_b58 = resolve_vault_code_hash(&near, &network.keystore_dao_id).await?;
     eprintln!("      Using approved vault code hash: {code_hash_b58}");
 
@@ -264,7 +264,7 @@ pub async fn init(
     // We need the public key to drop into the AddKey action of the same
     // atomic transaction; the keystore derives it deterministically from
     // (master_secret, vault_id) so we can call this any time.
-    eprintln!("[2/6] Fetching TEE function-call pubkey for {vault_account_id}...");
+    eprintln!("[2/5] Fetching TEE function-call pubkey for {vault_account_id}...");
     let tee_pubkey_str = api
         .derive_vault_tee_key(&vault_account_id)
         .await
@@ -282,7 +282,7 @@ pub async fn init(
     // hundred bytes. The hash MUST already be deployed via
     // `near contract deploy-as-global ... as-global-hash` (operator
     // step, once per WASM version).
-    eprintln!("[3/6] Building atomic-deploy tx (5 actions, UseGlobalContract by hash)...");
+    eprintln!("[3/5] Building atomic-deploy tx (5 actions, UseGlobalContract by hash)...");
     let signer = match ContractCaller::from_credentials(&creds, network)? {
         ContractCaller::Local(s) => s,
         ContractCaller::Wallet { .. } => unreachable!("wallet auth refused above"),
@@ -621,10 +621,10 @@ pub async fn status(network: &NetworkConfig, account: &str) -> Result<()> {
     println!("Exit window:     {}", state.exit_window_human());
     match &state.initial_tee_key {
         Some(k) => println!("Initial TEE key: {k}"),
-        None => println!("Initial TEE key: (none — pre-launch test vault)"),
+        None => println!("Initial TEE key: (none)"),
     }
     println!(
-        "Registered TEE keys (DAO-rotated): {}",
+        "Registered TEE keys: {}",
         state.registered_tee_keys.len()
     );
     for k in &state.registered_tee_keys {
@@ -708,10 +708,11 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         .view_account_info(account)
         .await
         .with_context(|| format!("failed to fetch account info for {account}"))?;
-    match acct.effective_code_hash() {
+    let code_approved = match acct.effective_code_hash() {
         None => {
             warnings.push(format!("no contract deployed at {account}"));
             println!("[2/6] code hash                       : NONE (no contract deployed)");
+            false
         }
         Some(hash) => {
             let kind = if acct.global_contract_hash.is_some() {
@@ -736,8 +737,9 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
                     "vault code hash {hash} is not in keystore-dao approved set"
                 ));
             }
+            approved
         }
-    }
+    };
 
     // 3. Vault contract get_state — pulls parent, MPC, exit window,
     //    registered TEE keys, recovery state.
@@ -772,17 +774,6 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         warnings
             .push("vault is UNLOCKED — parent has post-recovery key authority".into());
     }
-    // `registered_tee_keys` is the explicit allow-list of TEE keys added
-    // by `propose_tee_key` (keystore-DAO-gated). The INITIAL TEE
-    // function-call key installed by `atomic_deploy_vault`'s AddKey
-    // action lives only on the access-key list (verified in check #4
-    // below), not in this vec, so an empty vec right after `init` is
-    // expected. Only flag it once the parent has unlocked the vault
-    // — at that point we expect at least one registered key, otherwise
-    // there's no path back into the TEE.
-    if state.registered_tee_keys.is_empty() && state.unlocked {
-        warnings.push("vault is unlocked but has no registered TEE keys".into());
-    }
     if let Some(rec) = &state.recovery {
         warnings.push(format!(
             "recovery in progress ({:?}, finalize_after={} ns)",
@@ -792,18 +783,17 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
     println!("      exit window                    : {}", state.exit_window_human());
     println!(
         "      initial_tee_key                : {}",
-        state.initial_tee_key.as_deref().unwrap_or("(none — legacy vault)")
+        state.initial_tee_key.as_deref().unwrap_or("(none)")
     );
-    println!("      registered_tee_keys (rotated)  : {}", state.registered_tee_keys.len());
+    println!("      registered_tee_keys            : {}", state.registered_tee_keys.len());
     println!(
         "      unlocked / recovery            : {} / {}",
         state.unlocked,
         state.recovery.is_some()
     );
 
-    // 4. Access keys must all be function-call keys scoped to MPC's
-    //    `request_app_private_key`. Anything else is a red flag —
-    //    vault-checker would have rejected the verification.
+    // 4. A locked vault's access keys are function-call keys on its own
+    //    `request_master`; an unlocked vault's are its parent's to choose.
     let keys = near
         .view_access_key_list(account)
         .await
@@ -821,30 +811,14 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
                 method_names,
                 allowance,
             } => {
-                // The vault has three valid FCAK scopes:
-                //
-                //   (a) initial TEE key installed by `atomic_deploy_vault`:
-                //       receiver = the vault itself,
-                //       methods  = ["request_master"].
-                //       The keystore-worker calls this proxy because MPC
-                //       requires a 1 yocto deposit which a function-call
-                //       access key cannot attach directly.
-                //
-                //   (b) TEE key added via DAO-gated `propose_tee_key`:
-                //       receiver = state.mpc_contract,
-                //       methods  = ["request_app_private_key"].
-                //
-                //   (c) post-recovery key the parent installs via
-                //       `unlocked_add_key` once `state.unlocked == true`:
-                //       receiver = the vault itself, any methods.
-                let initial_tee_scope = receiver_id == account
+                // A TEE key calls the vault's own `request_master`, the
+                // proxy that attaches the deposit MPC asks for. Once the
+                // vault is unlocked its parent adds keys on the vault
+                // through `unlocked_add_key`, with any methods.
+                let tee_scope_ok = receiver_id == account
                     && method_names.len() == 1
                     && method_names[0] == "request_master";
-                let propose_tee_scope = receiver_id == &state.mpc_contract
-                    && method_names.len() == 1
-                    && method_names[0] == "request_app_private_key";
                 let unlocked_self_call = state.unlocked && receiver_id == account;
-                let tee_scope_ok = initial_tee_scope || propose_tee_scope;
                 if !tee_scope_ok && !unlocked_self_call {
                     bad_keys += 1;
                     warnings.push(format!(
@@ -852,11 +826,8 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
                         k.public_key, receiver_id, method_names
                     ));
                 }
-                // Defense in depth: TEE function-call keys (both initial
-                // and `propose_tee_key`-installed) are added with
-                // `Allowance::Unlimited` (None). A limited or zero
-                // allowance would silently break the vault's ability
-                // to make MPC calls.
+                // A TEE key carries no allowance limit: one that ran out
+                // would stop the vault's MPC calls.
                 if tee_scope_ok && allowance.is_some() {
                     warnings.push(format!(
                         "TEE access key {} has limited allowance ({:?}); \
@@ -873,11 +844,8 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         if bad_keys == 0 { "OK".to_string() } else { format!("{bad_keys} unexpected key(s)") }
     );
 
-    // 5. Cross-check: every key in `registered_tee_keys` must also be
-    //    present on the account's access-key list. (Reverse direction
-    //    would be too strict — propose_tee_key only updates the list
-    //    after the AddKey promise resolves; `unlocked_add_key` adds keys
-    //    not tracked in `registered_tee_keys` at all.)
+    // 5. Every key in `registered_tee_keys` is on the account's
+    //    access-key list.
     let on_chain: std::collections::HashSet<&str> =
         keys.iter().map(|k| k.public_key.as_str()).collect();
     let missing: Vec<&String> = state
@@ -912,29 +880,43 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         .collect();
     // A key that could not be compared is not a key that matched: without the
     // coordinator's answer the vault does not pass.
-    let (tee_key_ok, tee_key_line) = match crate::api::ApiClient::new(network).derive_vault_tee_key(account).await {
-        Ok(expected) => {
-            let mismatches =
-                tee_key_warnings(state.unlocked, &tee_keys, state.initial_tee_key.as_deref(), &expected);
-            let line = if mismatches.is_empty() { "OK".to_string() } else { format!("{} mismatch(es)", mismatches.len()) };
-            let ok = mismatches.is_empty();
-            warnings.extend(mismatches);
-            (ok, line)
-        }
-        Err(e) => {
-            warnings.push(format!(
-                "the keystore's key for this vault could not be read from the coordinator ({e}); the TEE key was not compared"
-            ));
-            (false, "NOT COMPARED".to_string())
-        }
-    };
+    let derived = crate::api::ApiClient::new(network).derive_vault_tee_key(account).await;
+    let (tee_key_ok, tee_key_line, tee_key_found) =
+        tee_key_verdict(derived, state.unlocked, &tee_keys, state.initial_tee_key.as_deref());
+    warnings.extend(tee_key_found);
     println!("[6/6] TEE key is the keystore's       : {tee_key_line}");
 
-    // Track the worst-case shape so the headline reflects user-visible
-    // danger, not just the DAO flag (which lags ban events).
-    let safe = is_verified && bad_keys == 0 && !state.unlocked && tee_key_ok;
+    // The headline holds the vault to what the keystore serves: verified,
+    // approved code, locked, no key but the keystore's.
+    let safe = is_verified && code_approved && bad_keys == 0 && !state.unlocked && tee_key_ok;
     print_warnings(&warnings, is_verified, safe);
     Ok(())
+}
+
+/// Check 6 as (passed, its line, its warnings). A key that could not be
+/// compared is not a key that matched: without the coordinator's answer the
+/// check does not pass.
+fn tee_key_verdict(
+    derived: Result<String>,
+    unlocked: bool,
+    tee_keys: &[&str],
+    initial_tee_key: Option<&str>,
+) -> (bool, String, Vec<String>) {
+    match derived {
+        Ok(_) if unlocked => (true, "n/a (the vault is unlocked)".to_string(), Vec::new()),
+        Ok(expected) => {
+            let found = tee_key_warnings(unlocked, tee_keys, initial_tee_key, &expected);
+            let line = if found.is_empty() { "OK".to_string() } else { format!("{} mismatch(es)", found.len()) };
+            (found.is_empty(), line, found)
+        }
+        Err(e) => (
+            false,
+            "NOT COMPARED".to_string(),
+            vec![format!(
+                "the keystore's key for this vault could not be read from the coordinator ({e}); the TEE key was not compared"
+            )],
+        ),
+    }
 }
 
 /// What is wrong with a locked vault's TEE key, given the key the keystore
@@ -983,10 +965,7 @@ fn print_warnings(warnings: &[String], is_verified: bool, safe: bool) {
         println!("Result: PASS — vault verified, all defense-in-depth checks OK");
         return;
     }
-    // `safe` flips the headline to a hard NOT-SAFE even when the DAO
-    // still says verified, to cover the race window where a vault has
-    // been tampered (full-access key added, unlocked) but the
-    // automated ban hasn't fired yet.
+    // A vault that fails a check is NOT SAFE whatever the DAO's flag says.
     let headline = if !safe {
         "NOT SAFE — defense-in-depth checks failed (do not deposit funds)"
     } else if !is_verified {
@@ -1418,6 +1397,22 @@ mod tests {
     fn a_vault_with_no_request_master_key_is_named() {
         let w = tee_key_warnings(false, &[], Some(KEY), KEY);
         assert!(w.iter().any(|x| x.contains("holds 0 request_master keys")), "{w:?}");
+    }
+
+    #[test]
+    fn a_key_that_could_not_be_read_is_not_a_key_that_matched() {
+        let (ok, line, found) = tee_key_verdict(Err(anyhow::anyhow!("503")), false, &[KEY], Some(KEY));
+        assert!(!ok);
+        assert_eq!(line, "NOT COMPARED");
+        assert!(found[0].contains("was not compared"), "{found:?}");
+    }
+
+    #[test]
+    fn the_verdict_follows_the_comparison() {
+        assert_eq!(tee_key_verdict(Ok(KEY.into()), false, &[KEY], Some(KEY)), (true, "OK".to_string(), vec![]));
+        let (ok, line, found) = tee_key_verdict(Ok(KEY.into()), false, &[KEY, OTHER], Some(KEY));
+        assert!(!ok && line == "2 mismatch(es)" && found.len() == 2, "{line} {found:?}");
+        assert_eq!(tee_key_verdict(Ok(KEY.into()), true, &[], None).1, "n/a (the vault is unlocked)");
     }
 
     #[test]
