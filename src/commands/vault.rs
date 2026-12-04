@@ -693,7 +693,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
             )
         })?;
     println!(
-        "[1/5] keystore-dao.is_vault_verified : {}",
+        "[1/6] keystore-dao.is_vault_verified : {}",
         if is_verified { "TRUE  (verified)" } else { "FALSE (not verified — do NOT trust)" },
     );
     if !is_verified {
@@ -711,7 +711,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
     match acct.effective_code_hash() {
         None => {
             warnings.push(format!("no contract deployed at {account}"));
-            println!("[2/5] code hash                       : NONE (no contract deployed)");
+            println!("[2/6] code hash                       : NONE (no contract deployed)");
         }
         Some(hash) => {
             let kind = if acct.global_contract_hash.is_some() {
@@ -728,7 +728,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
                 .await
                 .with_context(|| "is_vault_code_approved view-call failed".to_string())?;
             println!(
-                "[2/5] vault code hash ({kind})  : {hash}  {}",
+                "[2/6] vault code hash ({kind})  : {hash}  {}",
                 if approved { "APPROVED" } else { "NOT APPROVED" }
             );
             if !approved {
@@ -744,7 +744,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
     let state = match fetch_vault_state(&near, account).await {
         Ok(s) => s,
         Err(e) => {
-            println!("[3/5] vault.get_state()               : FAILED ({e})");
+            println!("[3/6] vault.get_state()               : FAILED ({e})");
             warnings.push(format!("get_state failed: {e}"));
             // Failed get_state means we cannot reason about the vault
             // — force the unsafe headline regardless of DAO flag.
@@ -753,7 +753,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         }
     };
     println!(
-        "[3/5] vault.get_state()               : OK (parent={}, keystore_dao={}, mpc={})",
+        "[3/6] vault.get_state()               : OK (parent={}, keystore_dao={}, mpc={})",
         state.parent, state.keystore_dao, state.mpc_contract
     );
     if state.keystore_dao != network.keystore_dao_id {
@@ -868,7 +868,7 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         }
     }
     println!(
-        "[4/5] access keys ({})                : {}",
+        "[4/6] access keys ({})                : {}",
         keys.len(),
         if bad_keys == 0 { "OK".to_string() } else { format!("{bad_keys} unexpected key(s)") }
     );
@@ -886,10 +886,10 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         .filter(|k| !on_chain.contains(k.as_str()))
         .collect();
     if missing.is_empty() {
-        println!("[5/5] registered_tee_keys ⊆ access keys: OK");
+        println!("[5/6] registered_tee_keys ⊆ access keys: OK");
     } else {
         println!(
-            "[5/5] registered_tee_keys ⊆ access keys: {} missing",
+            "[5/6] registered_tee_keys ⊆ access keys: {} missing",
             missing.len()
         );
         for k in &missing {
@@ -899,11 +899,76 @@ pub async fn verify(network: &NetworkConfig, account: &str) -> Result<()> {
         }
     }
 
+    // 6. While the vault is locked, its one `request_master` key is the
+    //    key the keystore derives for it, and `initial_tee_key` — the key
+    //    the vault's exit deletes — names the same one.
+    let tee_keys: Vec<&str> = keys
+        .iter()
+        .filter(|k| {
+            matches!(&k.permission, AccessKeyPerm::FunctionCall { receiver_id, method_names, .. }
+                if receiver_id == account && method_names.len() == 1 && method_names[0] == "request_master")
+        })
+        .map(|k| k.public_key.as_str())
+        .collect();
+    // A key that could not be compared is not a key that matched: without the
+    // coordinator's answer the vault does not pass.
+    let (tee_key_ok, tee_key_line) = match crate::api::ApiClient::new(network).derive_vault_tee_key(account).await {
+        Ok(expected) => {
+            let mismatches =
+                tee_key_warnings(state.unlocked, &tee_keys, state.initial_tee_key.as_deref(), &expected);
+            let line = if mismatches.is_empty() { "OK".to_string() } else { format!("{} mismatch(es)", mismatches.len()) };
+            let ok = mismatches.is_empty();
+            warnings.extend(mismatches);
+            (ok, line)
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "the keystore's key for this vault could not be read from the coordinator ({e}); the TEE key was not compared"
+            ));
+            (false, "NOT COMPARED".to_string())
+        }
+    };
+    println!("[6/6] TEE key is the keystore's       : {tee_key_line}");
+
     // Track the worst-case shape so the headline reflects user-visible
     // danger, not just the DAO flag (which lags ban events).
-    let safe = is_verified && bad_keys == 0 && !state.unlocked;
+    let safe = is_verified && bad_keys == 0 && !state.unlocked && tee_key_ok;
     print_warnings(&warnings, is_verified, safe);
     Ok(())
+}
+
+/// What is wrong with a locked vault's TEE key, given the key the keystore
+/// derives for it: the account holds exactly one `request_master` key, it is
+/// that key, and `initial_tee_key` names it too. An unlocked vault is its
+/// parent's and is held to none of this.
+fn tee_key_warnings(
+    unlocked: bool,
+    tee_keys: &[&str],
+    initial_tee_key: Option<&str>,
+    expected: &str,
+) -> Vec<String> {
+    if unlocked {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if tee_keys.len() != 1 {
+        warnings.push(format!(
+            "vault holds {} request_master keys; a locked vault holds one",
+            tee_keys.len()
+        ));
+    }
+    for key in tee_keys.iter().filter(|k| **k != expected) {
+        warnings.push(format!(
+            "request_master key {key} is not the keystore's key for this vault ({expected})"
+        ));
+    }
+    if initial_tee_key != Some(expected) {
+        warnings.push(format!(
+            "initial_tee_key is {}, not the keystore's key for this vault ({expected}); the vault's exit deletes initial_tee_key",
+            initial_tee_key.unwrap_or("absent")
+        ));
+    }
+    warnings
 }
 
 async fn fetch_vault_state(near: &NearClient, account: &str) -> Result<VaultStateView> {
@@ -1316,6 +1381,48 @@ mod tests {
         assert_eq!(parse_exit_window("7d").unwrap(), 604_800);
         assert_eq!(parse_exit_window("30d").unwrap(), 2_592_000);
         assert_eq!(parse_exit_window("1H").unwrap(), 3600);
+    }
+
+    const KEY: &str = "ed25519:FbGkzT6Q4pQcNmvGihsn8xeRJKKsG44Ssj9mCvFC4359";
+    const OTHER: &str = "ed25519:9ZrDj9Nwcay9FeQmarrWmJQSZNVCU5eDdQqvYAAcxEo5";
+
+    #[test]
+    fn a_vault_under_the_keystores_key_has_no_tee_key_warning() {
+        assert!(tee_key_warnings(false, &[KEY], Some(KEY), KEY).is_empty());
+    }
+
+    #[test]
+    fn another_key_on_the_account_is_named() {
+        let w = tee_key_warnings(false, &[OTHER], Some(KEY), KEY);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains(OTHER) && w[0].contains("not the keystore's key"), "{w:?}");
+    }
+
+    #[test]
+    fn a_second_request_master_key_is_named() {
+        let w = tee_key_warnings(false, &[KEY, OTHER], Some(KEY), KEY);
+        assert!(w.iter().any(|x| x.contains("holds 2 request_master keys")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains(OTHER)), "{w:?}");
+    }
+
+    #[test]
+    fn an_initial_tee_key_that_is_absent_or_another_is_named() {
+        for initial in [None, Some(OTHER)] {
+            let w = tee_key_warnings(false, &[KEY], initial, KEY);
+            assert_eq!(w.len(), 1, "{w:?}");
+            assert!(w[0].starts_with("initial_tee_key is"), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_vault_with_no_request_master_key_is_named() {
+        let w = tee_key_warnings(false, &[], Some(KEY), KEY);
+        assert!(w.iter().any(|x| x.contains("holds 0 request_master keys")), "{w:?}");
+    }
+
+    #[test]
+    fn an_unlocked_vault_is_held_to_no_tee_key() {
+        assert!(tee_key_warnings(true, &[], None, KEY).is_empty());
     }
 
     #[test]
