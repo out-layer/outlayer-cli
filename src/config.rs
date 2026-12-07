@@ -122,7 +122,7 @@ impl NetworkConfig {
     pub fn mainnet() -> Self {
         Self {
             network_id: "mainnet".to_string(),
-            rpc_url: rpc_url_for("https://rpc.mainnet.near.org"),
+            rpc_url: rpc_url_for("https://rpc.mainnet.fastnear.com"),
             contract_id: "outlayer.near".to_string(),
             wallet_url: "https://app.mynearwallet.com".to_string(),
             api_base_url: "https://api.outlayer.ai".to_string(),
@@ -137,7 +137,7 @@ impl NetworkConfig {
     pub fn testnet() -> Self {
         Self {
             network_id: "testnet".to_string(),
-            rpc_url: rpc_url_for("https://test.rpc.fastnear.com"),
+            rpc_url: rpc_url_for("https://rpc.testnet.fastnear.com"),
             contract_id: "outlayer.testnet".to_string(),
             wallet_url: "https://testnet.mynearwallet.com".to_string(),
             api_base_url: "https://testnet-api.outlayer.ai".to_string(),

@@ -404,6 +404,14 @@ async fn take(
         None => String::new(),
     };
     collect::check_on_chain(account, info.effective_code_hash(), &pair_on_chain, &pair)?;
+    // A build the DAO took off its list is one no keystore signs for.
+    let approved_builds: Vec<String> = in_time(
+        "The NEAR RPC",
+        near.view_call_on(dao, "get_approved_wallet_contracts", serde_json::json!({})),
+    )
+    .await
+    .with_context(|| format!("Could not ask {dao} for the wallet contract builds it approves. Nothing was taken"))?;
+    collect::check_build_approved(account, info.effective_code_hash(), &approved_builds, dao)?;
 
     let record = store::Record {
         account: account.clone(),
@@ -516,6 +524,19 @@ async fn signed_half(
         .with_context(|| format!("Could not read the pair of {account} from the chain. Not signed"))?;
     let pair = KeyHashPair::parse(&pair_text)
         .with_context(|| format!("{account} does not answer `w_public_key` with a pair of key hashes. Not signed"))?;
+    // The enclave's key is the one checked at setup: a pair that holds another
+    // is no wallet contract of this wallet, whatever the account answers now.
+    if let Some(record) = store::load_record(dir)? {
+        let checked = custody_core::text::hex::<32>(&record.tee_key_hash)
+            .with_context(|| format!("The record in {} holds no TEE key hash", dir.display()))?;
+        if pair.tee != checked {
+            anyhow::bail!(
+                "{account} holds the enclave key {}, not {} checked at setup. Not signed",
+                hex::encode(pair.tee),
+                record.tee_key_hash
+            );
+        }
+    }
 
     let signing =
         sign::Signing { chain_id: &network.network_id, account, pair, now_ns: now.as_nanos() as u64 };
@@ -1150,6 +1171,20 @@ mod tests {
         assert!(e.contains("not the agent's key"), "{e}");
         let e = signed_half(&network("ab".to_string()), dir.path(), &seed, account, &files, now).await.unwrap_err().to_string();
         assert!(e.contains("does not answer `w_public_key` with a pair"), "{e}");
+
+        // with a record from setup, the pair has to hold the enclave key checked then
+        let record = |tee_key_hash: String| store::Record {
+            account: account.to_string(),
+            wallet_id: "w-1".to_string(),
+            owner: "alice.testnet".to_string(),
+            agent_key_hash: hex::encode(pair.agent),
+            tee_key_hash,
+        };
+        store::save_record(dir.path(), &record("e5".repeat(32))).unwrap();
+        let e = signed_half(&on_chain, dir.path(), &seed, account, &files, now).await.unwrap_err().to_string();
+        assert!(e.contains("not ") && e.contains("checked at setup"), "{e}");
+        store::save_record(dir.path(), &record(hex::encode(pair.tee))).unwrap();
+        signed_half(&on_chain, dir.path(), &seed, account, &files, now).await.unwrap();
     }
 
     /// A command names its wallet contract, or reads the one written down.

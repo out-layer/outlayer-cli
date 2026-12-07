@@ -1,6 +1,6 @@
 [package]
 name = "outlayer-cli"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 # ml-dsa 0.1.2 (through custody-core) requires rustc 1.87; near-primitives
 # 0.29 and cargo_metadata 0.21 require 1.86. Cargo refuses the build with an

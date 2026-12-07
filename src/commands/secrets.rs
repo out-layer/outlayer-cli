@@ -2630,7 +2630,7 @@ mod access_parsing_tests {
     #[test]
     fn the_environment_can_name_the_rpc_and_a_blank_value_does_not() {
         use crate::config::chosen_rpc_url;
-        let default = "https://test.rpc.fastnear.com";
+        let default = "https://rpc.testnet.fastnear.com";
         assert_eq!(chosen_rpc_url(None, default), default);
         assert_eq!(chosen_rpc_url(Some(String::new()), default), default, "an empty value is an unset one");
         assert_eq!(chosen_rpc_url(Some("   ".to_string()), default), default, "and so is a blank one");

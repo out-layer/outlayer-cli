@@ -229,6 +229,19 @@ pub(crate) fn check_on_chain(
     Ok(())
 }
 
+/// Refuses unless the account's build (`code_hash`, base58) is on the keystore
+/// DAO's list of approved wallet contract builds as it stands now.
+pub(crate) fn check_build_approved(account: &str, code_hash: Option<&str>, approved: &[String], dao: &str) -> Result<()> {
+    match code_hash {
+        Some(hash) if approved.iter().any(|build| build == hash) => Ok(()),
+        _ => anyhow::bail!(
+            "{account} runs the build {}, which {dao} does not approve now: no keystore signs for it. \
+             Nothing was taken",
+            code_hash.unwrap_or("none")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
@@ -487,6 +500,19 @@ mod tests {
         for on_chain in [swapped.as_str(), "", &text[..64], &text.to_uppercase()] {
             let e = check_on_chain("trader.alice.near", Some(&build), on_chain, &pair).unwrap_err().to_string();
             assert!(e.contains("another pair"), "{e}");
+        }
+    }
+
+    /// A build the DAO lists now is taken; one it took off, and an account
+    /// with no contract, are not.
+    #[test]
+    fn the_build_is_one_the_dao_approves_now() {
+        let build = bs58::encode([0x64u8; 32]).into_string();
+        let other = bs58::encode([0x65u8; 32]).into_string();
+        check_build_approved("a.alice.near", Some(&build), &[other.clone(), build.clone()], "dao.outlayer.testnet").unwrap();
+        for (code_hash, approved) in [(Some(build.as_str()), vec![other.clone()]), (Some(build.as_str()), vec![]), (None, vec![build.clone()])] {
+            let e = check_build_approved("a.alice.near", code_hash, &approved, "dao.outlayer.testnet").unwrap_err().to_string();
+            assert!(e.contains("dao.outlayer.testnet does not approve now"), "{e}");
         }
     }
 }
