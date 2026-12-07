@@ -1132,7 +1132,7 @@ pub async fn update(
         let resp = api.sign_message(wk, &message, recipient, None).await?;
         (resp.signature_base64, resp.public_key, resp.nonce)
     } else {
-        let private_key = config::load_private_key(&network.network_id, &creds.account_id, &creds)?;
+        let private_key = config::load_private_key(&creds)?;
         let (sig_near, pk, nonce) = crypto::sign_nep413(&private_key, &message, recipient)?;
         // Convert ed25519:base58 → raw bytes → base64
         let sig_b58 = sig_near.strip_prefix("ed25519:").unwrap_or(&sig_near);

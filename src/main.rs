@@ -198,6 +198,12 @@ enum Commands {
         #[arg(long, default_value = "20")]
         limit: i64,
     },
+    /// The agent's key of a wallet contract (Agent On-chain custody): set it
+    /// up with the owner, keep it on this machine, sign with it
+    WalletContract {
+        #[command(subcommand)]
+        command: WalletContractCommands,
+    },
     /// Manage per-customer sovereign vaults
     Vault {
         #[command(subcommand)]
@@ -596,6 +602,96 @@ enum ChecksCommands {
         /// Base64-encoded 32-byte nonce (auto-generated if omitted)
         #[arg(long)]
         nonce: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum WalletContractCommands {
+    /// Open a setup, print the link for the wallet's owner, wait until the
+    /// owner has finished and take the agent's key. The wallet's API key is
+    /// read from OUTLAYER_WALLET_KEY or the login
+    Setup {
+        /// The wallet's owner account, as you know it from the owner (never
+        /// from an API answer): the agent's key is held to it
+        #[arg(long)]
+        owner: String,
+
+        /// The agent's OutLayer wallet id, as `register` answered it (never
+        /// from an API answer about the setup): the setup must be this wallet's
+        #[arg(long)]
+        wallet_id: String,
+
+        /// Print the link and return; take the key later with `collect`
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Take the agent's key from a setup the owner has finished: verify the
+    /// owner's signature, the TEE's key and the account on chain, store the
+    /// seed, and tell the API to drop its sealed copy
+    Collect {
+        /// The wallet's owner account, as you know it from the owner
+        #[arg(long)]
+        owner: String,
+
+        /// The agent's OutLayer wallet id, as `register` answered it
+        #[arg(long)]
+        wallet_id: String,
+    },
+    /// Show the agent's public key and its hash
+    Key,
+    /// Show the `0s` address of the wallet contract of the agent's key and
+    /// the TEE's
+    Address,
+    /// Sign the agent's half of a prepared request. Refuses unless the
+    /// request is the operation that was asked, of this wallet contract, on
+    /// this chain, still usable, and signed by the TEE key the contract
+    /// holds. Prints the half to stdout and the request it signed to stderr
+    Sign {
+        /// File with `message` of the API's answer
+        #[arg(long)]
+        message: String,
+
+        /// File with the body the operation was asked with: {"id", "op"}
+        #[arg(long)]
+        op: String,
+
+        /// File with `tee_half` of the API's answer
+        #[arg(long)]
+        tee_half: String,
+
+        /// The wallet contract's account (default: the one `collect` wrote down)
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Print the `x-agent-*` headers of a request signed by the agent's key
+    SignRequest {
+        /// The HTTP method in capitals: GET, POST
+        #[arg(long)]
+        method: String,
+
+        /// The route's path exactly, with no query: /wallet/contract/v1/operations
+        #[arg(long)]
+        path: String,
+
+        /// File with the body, byte for byte as it is sent (none for a GET)
+        #[arg(long)]
+        body: Option<String>,
+
+        /// The wallet contract's account (default: the one `collect` wrote down)
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Remove the agent's key and the record of its wallet contract from
+    /// this machine. The one-time key of a setup that was not collected stays
+    Forget {
+        /// The wallet whose key is removed (default: the one `collect` wrote down)
+        #[arg(long)]
+        wallet_id: Option<String>,
+
+        /// Also remove the one-time key of the wallet's setup: a setup opened
+        /// with it can then never be collected
+        #[arg(long)]
+        setup_key: bool,
     },
 }
 
@@ -1056,6 +1152,28 @@ async fn main() -> anyhow::Result<()> {
                 project_config.as_ref().and_then(|c| c.network.as_deref()),
             )?;
             commands::logs::logs(&network, project_config.as_ref(), nonce, limit).await?;
+        }
+        Commands::WalletContract { command } => {
+            let network = resolve_with_project(env_net)?;
+            match command {
+                WalletContractCommands::Setup { owner, wallet_id, no_wait } => {
+                    commands::wallet_contract::setup(&network, &owner, &wallet_id, no_wait).await?
+                }
+                WalletContractCommands::Collect { owner, wallet_id } => {
+                    commands::wallet_contract::collect(&network, &owner, &wallet_id).await?
+                }
+                WalletContractCommands::Key => commands::wallet_contract::key_info(&network)?,
+                WalletContractCommands::Address => commands::wallet_contract::address(&network)?,
+                WalletContractCommands::Sign { message, op, tee_half, account } => {
+                    commands::wallet_contract::sign(&network, &message, &op, &tee_half, account).await?
+                }
+                WalletContractCommands::SignRequest { method, path, body, account } => {
+                    commands::wallet_contract::sign_request(&network, &method, &path, body.as_deref(), account)?
+                }
+                WalletContractCommands::Forget { wallet_id, setup_key } => {
+                    commands::wallet_contract::forget(&network, wallet_id.as_deref(), setup_key)?
+                }
+            }
         }
         Commands::Vault { command } => {
             let network = resolve_with_project(env_net)?;

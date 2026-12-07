@@ -15,6 +15,7 @@ pub mod update;
 pub mod upload;
 pub mod vault;
 pub mod versions;
+pub mod wallet_contract;
 
 #[cfg(feature = "test-runner")]
 pub mod test;

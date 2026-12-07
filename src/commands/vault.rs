@@ -1104,7 +1104,7 @@ pub async fn finalize_recovery(
             anyhow::bail!(
                 "new_parent_pubkey {pubkey_str} is the same as this vault's initial TEE key. \
                  The contract would try to delete and re-add the same key, which fails on chain. \
-                 Generate a FRESH keypair (e.g. `customer-recovery generate-key`)."
+                 Generate a FRESH keypair (e.g. `customer-recovery generate-key --key-file <new file>`)."
             );
         }
     }

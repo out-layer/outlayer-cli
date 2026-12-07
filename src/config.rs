@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub struct Credentials {
     pub account_id: String,
     pub public_key: String,
-    /// None if stored in OS keychain
+    /// The account's private key; none for a wallet-key login.
     pub private_key: Option<String>,
     pub contract_id: String,
     /// "near_key" (default) or "wallet_key"
@@ -192,7 +192,7 @@ fn detect_logged_in_network() -> Option<String> {
 
 // ── Paths ──────────────────────────────────────────────────────────────
 
-fn outlayer_home() -> Result<PathBuf> {
+pub(crate) fn outlayer_home() -> Result<PathBuf> {
     if let Ok(home) = std::env::var("OUTLAYER_HOME") {
         return Ok(PathBuf::from(home));
     }
@@ -205,44 +205,72 @@ fn credentials_path(network: &str) -> Result<PathBuf> {
     Ok(home.join(network).join("credentials.json"))
 }
 
-// ── Keyring ────────────────────────────────────────────────────────────
+// ── The account's private key ──────────────────────────────────────────
 
-const KEYRING_SERVICE: &str = "outlayer-cli";
-
-fn keyring_key(network: &str, account_id: &str) -> String {
-    format!("{network}:{account_id}")
+/// The private key of the logged-in account: the one in `credentials.json`.
+pub fn load_private_key(creds: &Credentials) -> Result<String> {
+    creds.private_key.clone().context("Private key not found in credentials")
 }
 
-pub fn save_private_key(network: &str, account_id: &str, key: &str) -> bool {
-    let entry = match keyring::Entry::new(KEYRING_SERVICE, &keyring_key(network, account_id)) {
-        Ok(e) => e,
-        Err(_) => return false,
-    };
-    if entry.set_password(key).is_err() {
-        return false;
+// ── Owner-only files ───────────────────────────────────────────────────
+
+/// Create `dir` and every directory above it that is missing, each one its
+/// owner's alone (`0700`). A directory that is already there keeps the mode
+/// its owner gave it.
+pub(crate) fn create_owner_only_dir(dir: &std::path::Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    // Verify we can read it back (some keychains report success but fail on read)
-    entry.get_password().is_ok()
+    builder.create(dir).with_context(|| format!("Could not create {}", dir.display()))
 }
 
-pub fn load_private_key(network: &str, account_id: &str, creds: &Credentials) -> Result<String> {
-    // Try keychain first
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_key(network, account_id)) {
-        if let Ok(key) = entry.get_password() {
-            return Ok(key);
-        }
-    }
-    // Fall back to file
-    creds
-        .private_key
-        .clone()
-        .context("Private key not found in credentials or keychain")
-}
+/// Write `data` to `path`, replacing what is there, so that the file is
+/// either the old one or the whole new one, and is on the disk when this
+/// returns: the bytes go to a new file beside it, are flushed, and the new
+/// file takes the name. On Unix the new file is its owner's alone (`0600`)
+/// from the moment it exists, so a secret is never on disk under a mode that
+/// lets another user read it, whatever mode the file it replaces had. Windows
+/// has no such mode: the file is as private as the user's profile directory.
+pub(crate) fn write_owner_only(path: &std::path::Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let could_not = || format!("Could not write {}", path.display());
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    create_owner_only_dir(dir)?;
+    let name = path.file_name().with_context(could_not)?.to_string_lossy();
+    let new = dir.join(format!(".{name}.{}.new", std::process::id()));
 
-fn delete_private_key(network: &str, account_id: &str) {
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &keyring_key(network, account_id)) {
-        let _ = entry.delete_credential();
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    // What an earlier run of this process id left behind is not written into.
+    match std::fs::remove_file(&new) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(could_not),
+    }
+    let written = (|| -> std::io::Result<()> {
+        let mut file = options.open(&new)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&new, path)?;
+        // The name is on the disk once its directory is.
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written.with_context(could_not)
 }
 
 // ── Payment keys ───────────────────────────────────────────────────────
@@ -267,20 +295,10 @@ fn payment_keys_path(network: &str) -> Result<PathBuf> {
     Ok(home.join(network).join("payment-keys.json"))
 }
 
-/// Keep a payment key before anything irreversible happens to it.
-///
-/// A file, deliberately, and NOT the keyring that holds the account's private
-/// key. `keyring = "3"` is built here with no platform feature, and the crate
-/// documents what that means: every platform gets the *mock* store, which lives
-/// in the calling process's memory. A write to it succeeds, a read back in the
-/// same process succeeds, and nothing exists afterwards — verified against the
-/// login keychain, which has no entry for a key this reported saving.
-///
-/// For the account key that is merely useless: `login` writes it to
-/// `credentials.json` regardless and throws the keyring's answer away. For a
-/// payment key it would be worse than useless, because there is no second copy
-/// to fall back on — reporting "saved" and storing nothing is precisely the
-/// failure this function exists to prevent.
+/// Keep a payment key before anything irreversible happens to it: in a file
+/// only its owner reads, read back before the function returns. There is no
+/// second copy to fall back on, so a save that reports success and stores
+/// nothing is the failure this function exists to prevent.
 pub fn save_payment_key(network: &str, account_id: &str, nonce: u32, key: &str) -> Result<PathBuf> {
     let path = payment_keys_path(network)?;
     write_key_file(&path, &payment_key_ref(network, account_id, nonce), key)?;
@@ -334,31 +352,7 @@ fn write_key_file(path: &PathBuf, reference: &str, key: &str) -> Result<()> {
     }
 
     all.insert(reference.to_string(), key.to_string());
-    let data = serde_json::to_string_pretty(&all)?;
-
-    // Owner-only from the moment it exists. Narrowing the mode after writing
-    // would leave the secret readable for the window in between, which is the
-    // whole thing this is guarding against.
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("Could not write {}", path.display()))?;
-        f.write_all(data.as_bytes())?;
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, &data)
-            .with_context(|| format!("Could not write {}", path.display()))?;
-    }
-
-    Ok(())
+    write_owner_only(path, serde_json::to_string_pretty(&all)?.as_bytes())
 }
 
 /// Every key in the on-disk store, or none. A missing or unreadable file is an
@@ -479,24 +473,16 @@ pub fn load_credentials(network: &NetworkConfig) -> Result<Credentials> {
 }
 
 pub fn save_credentials(network: &NetworkConfig, creds: &Credentials) -> Result<()> {
-    let path = credentials_path(&network.network_id)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let data = serde_json::to_string_pretty(creds)?;
-    std::fs::write(&path, data)?;
-    Ok(())
+    // The file holds the account's private key or the wallet's API key.
+    write_owner_only(
+        &credentials_path(&network.network_id)?,
+        serde_json::to_string_pretty(creds)?.as_bytes(),
+    )
 }
 
 pub fn delete_credentials(network: &NetworkConfig) -> Result<()> {
     let path = credentials_path(&network.network_id)?;
     if path.exists() {
-        // Try to load account_id to clean up keyring
-        if let Ok(data) = std::fs::read_to_string(&path) {
-            if let Ok(creds) = serde_json::from_str::<Credentials>(&data) {
-                delete_private_key(&network.network_id, &creds.account_id);
-            }
-        }
         std::fs::remove_file(&path)?;
     }
     Ok(())

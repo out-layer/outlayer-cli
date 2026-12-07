@@ -31,9 +31,6 @@ pub async fn login(network_name: &str) -> Result<()> {
         .context("Invalid private key format. Expected: ed25519:...")?;
     let public_key = parsed.public_key().to_string();
 
-    // Save credentials (always save key to file; keyring is a bonus)
-    let _use_keyring = config::save_private_key(&network.network_id, &account_id, &secret_key);
-
     let creds = Credentials {
         account_id: account_id.clone(),
         public_key: public_key.clone(),
