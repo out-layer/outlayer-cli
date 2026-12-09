@@ -780,7 +780,7 @@ impl ContractCaller {
                 contract_id: network.contract_id.clone(),
             })
         } else {
-            let pk = config::load_private_key(&network.network_id, &creds.account_id, creds)?;
+            let pk = config::load_private_key(creds)?;
             Ok(Self::Local(NearSigner::new(
                 network,
                 &creds.account_id,

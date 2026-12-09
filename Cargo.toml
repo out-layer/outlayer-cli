@@ -1,12 +1,12 @@
 [package]
 name = "outlayer-cli"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
-# near-primitives 0.29 / cargo_metadata 0.21 pulled in by the
-# near-jsonrpc-client 0.16 bump require rustc 1.86+. Cargo refuses
-# the build with an older toolchain instead of emitting a confusing
-# transitive error from one of the dependencies.
-rust-version = "1.86"
+# ml-dsa 0.1.2 (through custody-core) requires rustc 1.87; near-primitives
+# 0.29 and cargo_metadata 0.21 require 1.86. Cargo refuses the build with an
+# older toolchain instead of emitting a confusing transitive error from one
+# of the dependencies.
+rust-version = "1.87"
 description = "CLI for deploying, running, and managing OutLayer agents"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/out-layer/outlayer-cli"
@@ -73,8 +73,13 @@ borsh = "1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 hkdf = "0.12"
 
-# OS keychain
-keyring = "3"
+# Agent On-chain custody: every byte format of `outlayer wallet-contract`
+# (keys, halves, the request, the seal, the statement, the address). The CLI
+# writes none of them a second time.
+custody-core = { git = "https://github.com/out-layer/shared-tee-helpers", branch = "onchain-custody", features = ["serde"] }
+zeroize = "1.8"
+# The setup's `expires_at`.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -95,6 +100,16 @@ bs58 = "0.5.1"
 wasmtime = { version = "28", features = ["component-model", "async"], optional = true }
 wasmtime-wasi = { version = "28", optional = true }
 wasmtime-wasi-http = { version = "28", optional = true }
+
+# The agent's seed is kept in the platform's own store where there is one:
+# the login keychain on macOS, the Credential Manager on Windows. Elsewhere it
+# is a file (`src/commands/wallet_contract/store.rs`). Each store is chosen at
+# build time; none falls back to another.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
 
 [dev-dependencies]
 serial_test = "3"

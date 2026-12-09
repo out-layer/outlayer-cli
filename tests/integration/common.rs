@@ -189,7 +189,7 @@ pub fn setup_testnet() -> Option<TestContext> {
     let network = NetworkConfig::testnet();
     let creds = config::load_credentials(&network).ok()?;
     let private_key =
-        config::load_private_key(&network.network_id, &creds.account_id, &creds).ok()?;
+        config::load_private_key(&creds).ok()?;
     let account_id = creds.account_id.clone();
     let near = NearClient::new(&network);
     let api = ApiClient::new(&network);

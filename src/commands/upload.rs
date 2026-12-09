@@ -209,7 +209,7 @@ async fn upload_via_near_key(
     receiver_id: &str,
     payloads: &[Vec<u8>],
 ) -> Result<()> {
-    let private_key = config::load_private_key(&network.network_id, &creds.account_id, creds)?;
+    let private_key = config::load_private_key(creds)?;
     let receiver_account_id: near_primitives::types::AccountId = receiver_id
         .parse()
         .context("Invalid receiver account ID")?;

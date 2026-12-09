@@ -717,6 +717,69 @@ impl ApiClient {
         serde_json::from_str(&text).context("Failed to parse wallet call response")
     }
 
+    /// One call of the wallet-contract setup routes (`/wallet/v1/contract/…`)
+    /// with the wallet's API key. A status that is not a success is an
+    /// [`ApiRefusal`], so a caller can tell a refusal from a failure to ask.
+    async fn wallet_contract_route<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        wallet_key: &str,
+        body: Option<Value>,
+    ) -> Result<T> {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.base_url))
+            .header("Authorization", format!("Bearer {wallet_key}"));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.with_context(|| format!("Failed to call {path}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(ApiRefusal { status: status.as_u16(), path: path.to_string(), body: text }.into());
+        }
+        serde_json::from_str(&text).with_context(|| format!("Failed to parse the answer of {path}"))
+    }
+
+    /// POST /wallet/v1/contract/setup — open the setup of this wallet's
+    /// wallet contract for the one-time key `recipient_public_key` (base64).
+    pub async fn open_wallet_contract_setup(
+        &self,
+        wallet_key: &str,
+        recipient_public_key: &str,
+    ) -> Result<OpenedWalletContractSetup> {
+        self.wallet_contract_route(
+            reqwest::Method::POST,
+            "/wallet/v1/contract/setup",
+            wallet_key,
+            Some(serde_json::json!({ "recipient_public_key": recipient_public_key })),
+        )
+        .await
+    }
+
+    /// GET /wallet/v1/contract/setup — where the setup stands.
+    pub async fn get_wallet_contract_setup(&self, wallet_key: &str) -> Result<WalletContractSetup> {
+        self.wallet_contract_route(reqwest::Method::GET, "/wallet/v1/contract/setup", wallet_key, None).await
+    }
+
+    /// POST /wallet/v1/contract/setup/collected — the agent stored its key.
+    pub async fn mark_wallet_contract_setup_collected(&self, wallet_key: &str) -> Result<WalletContractSetup> {
+        self.wallet_contract_route(
+            reqwest::Method::POST,
+            "/wallet/v1/contract/setup/collected",
+            wallet_key,
+            None,
+        )
+        .await
+    }
+
+    /// GET /wallet/v1/contract/key — the keystore's statement of the TEE's key.
+    pub async fn get_wallet_contract_key<T: serde::de::DeserializeOwned>(&self, wallet_key: &str) -> Result<T> {
+        self.wallet_contract_route(reqwest::Method::GET, "/wallet/v1/contract/key", wallet_key, None).await
+    }
+
     /// POST /wallet/v1/payment-check/peek
     pub async fn peek_payment_check(
         &self,
@@ -997,6 +1060,52 @@ impl ApiClient {
             .context("Failed to parse sign-verification response")
     }
 
+}
+
+/// The API answered with a status that is not a success.
+#[derive(Debug)]
+pub struct ApiRefusal {
+    pub status: u16,
+    pub path: String,
+    pub body: String,
+}
+
+impl ApiRefusal {
+    /// A refusal of the request itself (4xx), which asking again does not change.
+    pub fn is_of_the_request(&self) -> bool {
+        (400..500).contains(&self.status)
+    }
+}
+
+impl std::fmt::Display for ApiRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `escape_debug`: the body is the peer's text, shown and not obeyed
+        write!(f, "{} answered {}: {}", self.path, self.status, self.body.escape_debug())
+    }
+}
+
+impl std::error::Error for ApiRefusal {}
+
+/// What `POST /wallet/v1/contract/setup` answers.
+#[derive(Debug, Deserialize)]
+pub struct OpenedWalletContractSetup {
+    pub token: String,
+    /// RFC 3339.
+    pub expires_at: String,
+}
+
+/// What `GET /wallet/v1/contract/setup` answers.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WalletContractSetup {
+    pub wallet_id: String,
+    pub done: bool,
+    #[serde(default)]
+    pub collected: bool,
+    pub account_id: Option<String>,
+    /// The agent's ML-DSA-65 public key, base64.
+    pub agent_public_key: Option<String>,
+    /// The owner's signature sealed to the setup's one-time key, base64.
+    pub sealed_agent_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

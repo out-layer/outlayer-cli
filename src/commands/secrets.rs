@@ -1132,7 +1132,7 @@ pub async fn update(
         let resp = api.sign_message(wk, &message, recipient, None).await?;
         (resp.signature_base64, resp.public_key, resp.nonce)
     } else {
-        let private_key = config::load_private_key(&network.network_id, &creds.account_id, &creds)?;
+        let private_key = config::load_private_key(&creds)?;
         let (sig_near, pk, nonce) = crypto::sign_nep413(&private_key, &message, recipient)?;
         // Convert ed25519:base58 → raw bytes → base64
         let sig_b58 = sig_near.strip_prefix("ed25519:").unwrap_or(&sig_near);
@@ -2630,7 +2630,7 @@ mod access_parsing_tests {
     #[test]
     fn the_environment_can_name_the_rpc_and_a_blank_value_does_not() {
         use crate::config::chosen_rpc_url;
-        let default = "https://test.rpc.fastnear.com";
+        let default = "https://rpc.testnet.fastnear.com";
         assert_eq!(chosen_rpc_url(None, default), default);
         assert_eq!(chosen_rpc_url(Some(String::new()), default), default, "an empty value is an unset one");
         assert_eq!(chosen_rpc_url(Some("   ".to_string()), default), default, "and so is a blank one");
