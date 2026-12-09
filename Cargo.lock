@@ -873,7 +873,7 @@ dependencies = [
 [[package]]
 name = "custody-core"
 version = "0.1.0"
-source = "git+https://github.com/out-layer/shared-tee-helpers?branch=onchain-custody#96216fd9587a6c2295ba8adbbed10d92a123465b"
+source = "git+https://github.com/out-layer/shared-tee-helpers?branch=main#c807739ac2052af154a90ff08f59061f283f34a2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
