@@ -6,7 +6,6 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 use wasmtime::component::Component;
 use wasmtime::{Config, Engine, Store};
-use wasmtime_wasi::preview1::{self, WasiP1Ctx};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpView};
 
@@ -130,7 +129,7 @@ pub async fn run(args: &TestArgs) -> Result<()> {
             println!("  - Use [[bin]] format, not [lib]");
             println!("  - Check fn main() entry point");
             println!("  - Read from stdin, write to stdout");
-            println!("  - Build target: wasm32-wasip1 or wasm32-wasip2");
+            println!("  - Build target: wasm32-wasip2");
             if args.rpc {
                 println!("  - RPC: ensure WASM imports near:rpc/api correctly");
             }
@@ -151,20 +150,7 @@ async fn execute_wasm(wasm_bytes: &[u8], input_data: &str, args: &TestArgs) -> R
         return execute_wasi_p2(&engine, &component, input_data, args).await;
     }
 
-    let mut module_config = Config::new();
-    module_config.async_support(true);
-    module_config.consume_fuel(true);
-    let module_engine = Engine::new(&module_config)?;
-
-    if let Ok(module) = wasmtime::Module::from_binary(&module_engine, wasm_bytes) {
-        println!("Detected: WASI Preview 1 Module");
-        if args.rpc {
-            println!("Warning: RPC proxy is only supported for WASI P2 components");
-        }
-        return execute_wasi_p1(&module_engine, &module, input_data, args).await;
-    }
-
-    anyhow::bail!("Not a valid WASI P1/P2 module. Build with --target wasm32-wasip1 or wasm32-wasip2")
+    anyhow::bail!("Not supported: the binary is not a WASI Preview 2 component. OutLayer runs wasm32-wasip2 components only.")
 }
 
 async fn execute_wasi_p2(
@@ -221,46 +207,6 @@ async fn execute_wasi_p2(
 
     let command = Command::instantiate_async(&mut store, component, &linker).await?;
     command.wasi_cli_run().call_run(&mut store).await?.map_err(|_| anyhow::anyhow!("Command failed"))?;
-
-    let fuel_consumed = args.max_instructions - store.get_fuel().unwrap_or(0);
-    let output = stdout_pipe.contents().to_vec();
-
-    if args.verbose && !&stderr_pipe.contents().is_empty() {
-        println!("\nSTDERR:\n{}", String::from_utf8_lossy(&stderr_pipe.contents()));
-    }
-
-    Ok((output, fuel_consumed))
-}
-
-async fn execute_wasi_p1(
-    engine: &Engine, module: &wasmtime::Module, input_data: &str, args: &TestArgs,
-) -> Result<(Vec<u8>, u64)> {
-    let mut linker = wasmtime::Linker::new(engine);
-    preview1::add_to_linker_async(&mut linker, |t: &mut WasiP1Ctx| t)?;
-
-    let stdin_pipe = wasmtime_wasi::pipe::MemoryInputPipe::new(input_data.as_bytes().to_vec());
-    let stdout_pipe = wasmtime_wasi::pipe::MemoryOutputPipe::new((args.max_memory_mb as usize) * 1024 * 1024);
-    let stderr_pipe = wasmtime_wasi::pipe::MemoryOutputPipe::new(1024 * 1024);
-
-    let mut wasi_builder = WasiCtxBuilder::new();
-    wasi_builder.stdin(stdin_pipe);
-    wasi_builder.stdout(stdout_pipe.clone());
-    wasi_builder.stderr(stderr_pipe.clone());
-
-    for env_var in &args.env {
-        if let Some((key, value)) = env_var.split_once('=') {
-            wasi_builder.env(key, value);
-        }
-    }
-
-    let wasi_p1_ctx = wasi_builder.build_p1();
-    let mut store = Store::new(engine, wasi_p1_ctx);
-    store.set_fuel(args.max_instructions)?;
-
-    let instance = linker.instantiate_async(&mut store, module).await?;
-    let start = instance.get_typed_func::<(), ()>(&mut store, "_start")
-        .context("No _start function. Use [[bin]] format with fn main()")?;
-    start.call_async(&mut store, ()).await?;
 
     let fuel_consumed = args.max_instructions - store.get_fuel().unwrap_or(0);
     let output = stdout_pipe.contents().to_vec();
