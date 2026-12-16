@@ -612,6 +612,32 @@ impl ApiClient {
             .context("Failed to parse sign message response")
     }
 
+    /// POST /wallet/v1/payment-key/top-up — the wallet puts `amount_usdc` dollars of
+    /// the stablecoin on its own key `nonce`. The coordinator builds and signs the
+    /// deposit, under the wallet's `rules.execution_deposits`. Returns the deposit's
+    /// transaction hash.
+    pub async fn wallet_top_up_payment_key(&self, wallet_key: &str, nonce: u32, amount_usdc: &str) -> Result<String> {
+        let url = format!("{}/wallet/v1/payment-key/top-up", self.base_url);
+        let response = self
+            .client
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", wallet_key))
+            .json(&serde_json::json!({ "nonce": nonce, "amount_usdc": amount_usdc }))
+            .send()
+            .await
+            .context("Failed to call wallet API")?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            anyhow::bail!("Top-up failed ({status}): {text}");
+        }
+        let body: serde_json::Value = response.json().await.context("Failed to parse top-up response")?;
+        body["top_up_tx"]
+            .as_str()
+            .map(str::to_string)
+            .context("the top-up response names no transaction")
+    }
+
     /// POST /wallet/v1/call — sign and send a NEAR function call via custody wallet
     pub async fn wallet_call(
         &self,

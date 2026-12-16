@@ -258,6 +258,19 @@ pub async fn topup_usd(network: &NetworkConfig, nonce: u32, amount_usd: f64) -> 
     // "1.23" is not quietly 1.229999.
     let minimal = (amount_usd * 1_000_000.0).round() as u128;
 
+    // Logged in with the agent's wallet key: the coordinator builds the deposit, held
+    // to the wallet's policy (`rules.execution_deposits`); this sends only the key and
+    // the amount.
+    if creds.is_wallet_key() {
+        let wallet_key = creds.wallet_key.as_deref().context("wallet_key missing from credentials")?;
+        let dollars = format!("{}.{:06}", minimal / 1_000_000, minimal % 1_000_000);
+        eprintln!("Topping up key nonce {nonce} with ${dollars} from the agent's wallet...");
+        let tx = ApiClient::new(network).wallet_top_up_payment_key(wallet_key, nonce, &dollars).await?;
+        eprintln!("Top-up sent: {tx}. The balance appears once the worker has re-encrypted the key.");
+        eprintln!("Check balance: outlayer keys balance {nonce}");
+        return Ok(());
+    }
+
     let near = NearClient::new(network);
     let token = stablecoin_contract(&near).await?;
 
