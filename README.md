@@ -97,8 +97,8 @@ outlayer run --wasm <url> '{}' --attach-near 0.5                         # on-ch
 
 # On-chain, the CLI attaches the estimate for the compute and the input it sends. An output of
 # 1 KB or more is held in the contract until the request settles, at 0.00001 NEAR per byte, out of
-# what is attached: a run whose output does not fit fails with `output_storage_unpaid:` and the
-# amount to attach. --attach-near attaches more; whatever the run does not use is refunded.
+# what is attached: an output that does not fit is not delivered (`output_storage_unpaid:` and the
+# amount to attach), and the run is still charged. --attach-near attaches more; whatever the run does not use is refunded.
 
 # Attach secrets to execution (secrets must be stored via `outlayer secrets set`)
 outlayer run alice.near/my-agent '{}' --secrets-profile default --secrets-account alice.near
