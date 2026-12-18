@@ -993,7 +993,8 @@ impl ApiClient {
     }
 
     /// `POST /wallet/v1/agent-secret/delete/prepare` — the removal, as a
-    /// call for `payer` to send.
+    /// call for `payer` to send and pay the gas for. The storage deposit
+    /// returns to the agent's account, not to `payer`.
     ///
     /// Checked before signing exactly as the store is, and for a sharper
     /// reason: a delete is irreversible, and the arguments arrive over
@@ -1475,7 +1476,7 @@ pub struct PreparedAgentSecret {
 /// A `delete_agent_secret` call, ready for the payer to send.
 ///
 /// No deposit: the method is not payable, and the storage stake travels
-/// the other way — back to whoever sends this.
+/// the other way — back to the agent's account.
 #[derive(Debug, Deserialize)]
 pub struct PreparedAgentSecretDelete {
     pub contract_id: String,

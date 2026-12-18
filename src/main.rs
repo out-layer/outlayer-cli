@@ -382,7 +382,8 @@ enum SecretsCommands {
         #[arg(long)]
         agent_pays: bool,
     },
-    /// Remove the secret left for an agent, and take the storage deposit back
+    /// Remove the secret left for an agent. Your account sends it and pays
+    /// the gas; the storage deposit returns to the agent's account
     DeleteForAgent {
         /// The connector's project (owner/name). Use this or --wasm-hash.
         #[arg(long)]

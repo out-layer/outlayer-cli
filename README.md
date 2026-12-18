@@ -118,6 +118,7 @@ outlayer projects bob.near
 |---------|-------------|
 | `outlayer secrets set '{"KEY":"val"}'` | Encrypt and store secrets |
 | `outlayer secrets set-for-agent '{"KEY":"val"}' --project <owner>/<name>` | Leave a secret for an agent to use with one connector |
+| `outlayer secrets delete-for-agent --project <owner>/<name>` | Remove it: your account sends the delete and pays the gas; the storage deposit returns to the agent's account |
 | `outlayer secrets access --project <owner>/<name> --profile <p> --access <cond>` | Change who may read a stored secret (`update_access`); grant or revoke an agent without re-storing |
 | `outlayer secrets update '{"KEY":"val"}'` | Merge with existing (preserves PROTECTED_*) |
 | `outlayer secrets set --generate PROTECTED_X:hex32` | Generate protected secret in TEE |
@@ -198,6 +199,16 @@ the agent's own authentication, and only ciphertext is sent. Nothing is signed
 or sent until the prepared call has been checked field by field — receiver,
 method, project, ciphertext, audience, vault and deposit — so a wrong answer
 becomes a refusal rather than a signature.
+
+```bash
+# Remove it, sent and paid for (gas) by your logged-in account
+outlayer secrets delete-for-agent --project connectors.outlayer.near/near-email
+```
+
+Once stored, the storage deposit is the agent's: a delete returns it to the
+agent's account, whoever sends the delete or paid the deposit, and a smaller
+secret stored over a larger one returns the difference there too. Your account
+gets back only what it attached above what the transaction needed.
 
 ### Payment Keys
 

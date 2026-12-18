@@ -1331,14 +1331,12 @@ pub async fn access(
         .get("encrypted_secrets")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // `U128` reaches JSON as a decimal string, which is all this needs.
-    // A price that cannot be fetched must not block the edit. Narrowing a
-    // condition and swapping a name for one of equal length need no deposit at
-    // all, and those are exactly the edits an owner makes in a hurry — a revoke
-    // should not wait on a flaky view call. Sending nothing lets the contract
-    // decide: it refuses only genuine growth, and says how much it wanted.
-    let estimate: u128 = match near
-        .view_call::<String>(
+    // `U128` reaches JSON as a decimal string. The deposit is the contract's own
+    // quote and nothing else: a row stored under an older, lower price needs a
+    // top-up on any edit, so a quote that cannot be read stops the command
+    // rather than sending a guessed amount.
+    let quote: String = near
+        .view_call(
             "estimate_storage_cost",
             json!({
                 "accessor": accessor.contract,
@@ -1350,14 +1348,10 @@ pub async fn access(
             }),
         )
         .await
-    {
-        Ok(quote) => quote.parse().unwrap_or(0),
-        Err(e) => {
-            eprintln!("Could not price this condition ({e}); sending without a deposit. \
-                       A condition that grows the row will be refused, saying what it costs.");
-            0
-        }
-    };
+        .context("Could not read the storage price of this condition from the contract; nothing was sent. Try again")?;
+    let estimate: u128 = quote
+        .parse()
+        .with_context(|| format!("The contract quoted a storage price that is not a number ({quote:?}); nothing was sent"))?;
 
     let caller = ContractCaller::from_credentials(&creds, network)?;
     caller
@@ -1817,8 +1811,10 @@ fn check_prepared_agent_secret_delete(
 
 /// `outlayer secrets delete-for-agent --project <owner>/<name>`
 ///
-/// Removes the credential left for an agent and returns the storage
-/// deposit to the account that sends the transaction — this one.
+/// Removes the credential left for an agent. This account sends the
+/// transaction and pays its gas; the storage deposit the secret holds
+/// returns to the agent's account, whoever paid it when it was stored —
+/// the contract's rule.
 ///
 /// **The wallet key is the authority, not the account paying.** The
 /// agent's key never moves, so a rotated `wk_` still speaks for it; a
@@ -1865,16 +1861,18 @@ pub async fn delete_for_agent(
             &prepared.method_name,
             prepared.args.clone(),
             prepared.gas.parse()?,
-            0, // not payable; the storage deposit comes back to the sender
+            0, // not payable; the storage deposit goes to the agent's account
         )
         .await
         .context("Failed to delete the agent's secret")?;
 
     eprintln!(
-        "Deleted the secret for {} on {}, tx {} — the storage deposit went back to {}",
+        "Deleted the secret for {} on {}, tx {} — the storage deposit went back to the agent's \
+         account {}; {} paid the gas",
         prepared.agent_account,
         scope.describe(),
         outcome.tx_hash.as_deref().unwrap_or("-"),
+        prepared.agent_account,
         creds.account_id,
     );
 
